@@ -74,14 +74,24 @@ const getBackend = (key) => (ready[key] ??= BACKENDS[key].init().catch((e) => { 
 let current = null, busy = false, running = false, switchId = 0;
 let samples = [], benchSamples = null, live = null;
 
+let useRaf = !('requestVideoFrameCallback' in video), lastTick = 0, lastMediaTime = -1;
+
 function scheduleNext() {
-  if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(tick);
-  else requestAnimationFrame(tick);
+  if (useRaf) requestAnimationFrame(tick);
+  else video.requestVideoFrameCallback(tick);
 }
 
-async function tick() {
+// rVFC trimite (now, metadata), rAF doar (timestamp)
+async function tick(now, meta) {
+  if (useRaf && meta) return; // după trecerea pe rAF, lanțul rVFC rămas se oprește
+  lastTick = performance.now();
   scheduleNext();
   if (busy || !current || video.readyState < 2) return; // cadrul e aruncat dacă procesarea anterioară nu s-a terminat
+  if (useRaf) {
+    // shortcut: currentTime se poate actualiza la fiecare rAF chiar fără cadru nou, deci „cadre/s realizate” poate depăși rata clipului; ms/cadru rămâne corect
+    if (video.currentTime === lastMediaTime) return;
+    lastMediaTime = video.currentTime;
+  }
   busy = true;
   const backend = current;
   // fără WebCodecs, căile CPU/GPU acceptă direct elementul video
@@ -100,6 +110,14 @@ async function tick() {
     busy = false;
   }
 }
+
+// Dacă rVFC nu mai sună deși video rulează (observat în Safari după reluarea clipului în buclă), trecem pe rAF.
+setInterval(() => {
+  if (running && !useRaf && !video.paused && performance.now() - lastTick > 500) {
+    useRaf = true;
+    scheduleNext();
+  }
+}, 250);
 
 async function selectBackend(key) {
   const id = ++switchId;
@@ -207,7 +225,8 @@ async function runProcessingBench() {
       benchSamples = [];
       await sleep(4000);
       const s = summarize(benchSamples);
-      Object.assign(row, s, { fps: benchSamples.length / 4, fpsMax: 1000 / s.avgMs });
+      if (!benchSamples.length) row.error = 'niciun cadru procesat în 4 s';
+      else Object.assign(row, s, { fps: benchSamples.length / 4, fpsMax: 1000 / s.avgMs });
       benchSamples = null;
     } else row.error = ok;
     results.processing.push(row);
