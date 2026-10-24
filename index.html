@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Procesare video în browser</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --panel: #fff; --text: #1b1f24; --muted: #5b6470; --line: #dde1e6;
+      --accent: #2456d6; --yes: #1d7a3a; --no: #b3261e;
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111418; --panel: #1a1e24; --text: #e6e9ed; --muted: #9aa4b0; --line: #2c323a; --accent: #7aa2ff; --yes: #6fd08c; --no: #ff8a80; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+    header, main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+    header h1 { margin: 8px 0 0; font-size: 1.5rem; }
+    header p { margin: 4px 0 0; color: var(--muted); }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    h2 { margin: 0 0 12px; font-size: 1.1rem; }
+    h3 { margin: 16px 0 8px; font-size: 1rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 12px; }
+    .controls label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+    .controls label.inline { flex-direction: row; align-items: center; }
+    button, select, input[type=file] { font: inherit; }
+    button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: wait; }
+    select { padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+    .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; }
+    .stage canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .stage canvas[hidden] { display: none; }
+    .stage video { position: absolute; right: 8px; bottom: 8px; width: 22%; border: 2px solid #fff; border-radius: 4px; }
+    #stats { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-variant-numeric: tabular-nums; min-height: 1.5em; }
+    #status { color: var(--no); min-height: 1.5em; margin-top: 6px; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+    .yes { color: var(--yes); font-weight: 600; }
+    .no { color: var(--no); }
+    .scroll { overflow-x: auto; }
+    .note { color: var(--muted); font-size: .9rem; margin: 0 0 12px; }
+    code { font-size: .85em; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Procesare multimedia în timp real în browser</h1>
+    <p>WebCodecs · WebAssembly (scalar/SIMD) · WebGPU · AI pe WASM/WebGPU · accelerare hardware la codare</p>
+  </header>
+  <main>
+    <section>
+      <div class="controls">
+        <button id="btnCam">Pornește camera</button>
+        <button id="btnClip">Clip de test</button>
+        <label>sau fișier video <input type="file" id="file" accept="video/*"></label>
+        <label>Procesare <select id="backend"></select></label>
+        <label>Rezoluție procesare
+          <select id="res"><option>640x360</option><option selected>1280x720</option><option>1920x1080</option></select>
+        </label>
+        <label class="inline"><input type="checkbox" id="encOn"> Codare live</label>
+        <label>Codec <select id="encCodec"></select></label>
+        <label>Accelerare <select id="encHw"></select></label>
+      </div>
+      <div class="stage">
+        <canvas id="out2d"></canvas>
+        <canvas id="outGpu" hidden></canvas>
+        <video id="video" muted playsinline loop></video>
+      </div>
+      <div id="stats"></div>
+      <div id="status" role="status"></div>
+    </section>
+
+    <section>
+      <h2>Capabilități browser</h2>
+      <div class="scroll"><table id="caps"></table></div>
+      <h3>Suport codare (<code>VideoEncoder.isConfigSupported</code>, rezoluția curentă)</h3>
+      <div class="scroll"><table id="codecs"></table></div>
+    </section>
+
+    <section>
+      <h2>Benchmark procesare</h2>
+      <p class="note">Rulează fiecare backend 5 s pe sursa curentă (1 s încălzire + 4 s măsurare). „Cadre/s realizate” e limitat de sursă (de obicei 30); „max. teoretic” = 1000 / timpul mediu.</p>
+      <div class="controls">
+        <label class="inline"><input type="checkbox" id="benchAi"> include AI (descarcă modelul MODNet, ~25 MB)</label>
+        <button id="btnBench">Rulează benchmark</button>
+      </div>
+      <div class="scroll"><table id="benchTable"></table></div>
+    </section>
+
+    <section>
+      <h2>Benchmark codare (hardware vs software)</h2>
+      <p class="note">Codează 120 de cadre sintetice la rezoluția curentă, 4 Mbps, mod realtime, pentru fiecare combinație suportată.</p>
+      <div class="controls"><button id="btnEnc">Rulează benchmark codare</button></div>
+      <div class="scroll"><table id="encTable"></table></div>
+    </section>
+
+    <section>
+      <h2>Export</h2>
+      <p class="note">Toate rezultatele (mediu, capabilități, benchmark-uri) într-un fișier JSON, pentru grafice și tabele în lucrare.</p>
+      <button id="btnExport">Descarcă rezultatele (JSON)</button>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
