@@ -24,7 +24,7 @@
     .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 12px; }
     .controls label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
     .controls label.inline { flex-direction: row; align-items: center; }
-    button, select, input[type=file] { font: inherit; }
+    button, select, input { font: inherit; }
     button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; }
     select { padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
@@ -43,6 +43,13 @@
     .note { color: var(--muted); font-size: .9rem; margin: 0 0 12px; }
     code { font-size: .85em; }
   </style>
+  <script>
+    // Înregistrează sw.js (antete COOP/COEP) și reîncarcă o singură dată, ca pagina să devină izolată cross-origin.
+    if (!crossOriginIsolated && 'serviceWorker' in navigator && !location.search.includes('noiso'))
+      navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+        if (!sessionStorage.coi) { sessionStorage.coi = 1; location.reload(); }
+      }, () => {});
+  </script>
 </head>
 <body>
   <header>
@@ -81,7 +88,7 @@
 
     <section>
       <h2>Benchmark procesare</h2>
-      <p class="note">Rulează fiecare backend 5 s pe sursa curentă (1 s încălzire + 4 s măsurare). „Cadre/s realizate” e limitat de sursă (de obicei 30); „max. teoretic” = 1000 / timpul mediu.</p>
+      <p class="note">Rulează fiecare backend pe sursa curentă: încălzire de cel puțin 1 s și 3 cadre, apoi măsurare de cel puțin 4 s și 10 cadre. „Cadre/s realizate” e limitat de sursă (de obicei 30); „max. teoretic” = 1000 / timpul mediu.</p>
       <div class="controls">
         <label class="inline"><input type="checkbox" id="benchAi"> include AI (descarcă modelul MODNet, ~25 MB)</label>
         <button id="btnBench">Rulează benchmark</button>
@@ -91,7 +98,7 @@
 
     <section>
       <h2>Benchmark codare (hardware vs software)</h2>
-      <p class="note">Codează 120 de cadre sintetice la rezoluția curentă, 4 Mbps, mod realtime, pentru fiecare combinație suportată.</p>
+      <p class="note">Codează 480 de cadre din clipul de test (după 30 de cadre de încălzire) la rezoluția curentă, 4 Mbps, mod realtime, pentru fiecare combinație suportată.</p>
       <div class="controls"><button id="btnEnc">Rulează benchmark codare</button></div>
       <div class="scroll"><table id="encTable"></table></div>
     </section>
@@ -99,7 +106,10 @@
     <section>
       <h2>Export</h2>
       <p class="note">Toate rezultatele (mediu, capabilități, benchmark-uri) într-un fișier JSON, pentru grafice și tabele în lucrare.</p>
-      <button id="btnExport">Descarcă rezultatele (JSON)</button>
+      <div class="controls">
+        <label>Etichetă dispozitiv <input id="label" placeholder="mac, a54, win-igpu, win-rtx"></label>
+        <button id="btnExport">Descarcă rezultatele (JSON)</button>
+      </div>
     </section>
   </main>
   <script type="module" src="app.js"></script>

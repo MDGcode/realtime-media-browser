@@ -21,6 +21,10 @@ Open http://localhost:8000. The page must be served from `localhost` or over HTT
 block the camera and WebGPU. A recent Chrome or Edge supports everything. Safari and Firefox support parts
 of it, and the capability table shows which parts.
 
+On first load the page registers a service worker (`sw.js`) and reloads once. The worker adds the COOP and
+COEP headers that GitHub Pages cannot send, so the page is cross-origin isolated and the WASM inference
+backend can use threads. Add `?noiso` to the URL to load the page without isolation.
+
 ## Pipeline
 
 ```
@@ -46,9 +50,10 @@ camera / file ──► <video> ──► new VideoFrame(video)                 
 | `sobel.js` | JavaScript reference kernel and the WASM loader |
 | `wasm/sobel.c` | C kernel: one source with an explicit SIMD path (`wasm_simd128.h`) |
 | `wasm/build.sh` | builds `sobel-scalar.wasm` and `sobel-simd.wasm` (clang + `wasm-ld`) |
-| `gpu.js` | WebGPU backend: WGSL shader that writes straight into the canvas texture |
+| `gpu.js` | WebGPU backend: WGSL shader that writes straight into the canvas texture; a second variant copies the frame into a regular texture first, for comparison |
 | `codec.js` | codec support probing, encoder benchmark, live encoder |
 | `ai.js` | MODNet segmentation, loaded on demand (~25 MB model) |
+| `sw.js` | service worker that makes the page cross-origin isolated |
 | `test/kernels.test.mjs` | checks that the JS, WASM and WASM SIMD outputs match bit for bit |
 | `media/test-clip.mp4` | 10 s 1080p test clip, so benchmarks match across devices |
 
@@ -61,11 +66,14 @@ node test/kernels.test.mjs      # correctness test
 
 - **Processing benchmark:** per-frame time (mean and p95), kernel or inference time on its own, achieved
   fps and the theoretical maximum. The gap between total and kernel time is the cost of moving pixels
-  (`drawImage`, `getImageData`, `putImageData`).
+  (`drawImage`, `getImageData`, `putImageData`). Each backend warms up for at least 1 s and 3 frames, then
+  is measured for at least 4 s and 10 frames.
 - **Encoding benchmark:** throughput (fps), mean latency and bitrate for H.264, HEVC, VP8, VP9 and AV1, in
-  `prefer-hardware` and `prefer-software` modes, where the browser supports them.
+  `prefer-hardware` and `prefer-software` modes, where the browser supports them. It encodes 480 frames
+  taken from the test clip, after 30 untimed warm-up frames.
 - **Capabilities:** WebCodecs, WebGPU (with GPU info), WASM SIMD, WebNN, and encoder support.
-- **Export:** all results, plus the test environment (browser, GPU, CPU threads), as one JSON file.
+- **Export:** all results, plus the test environment (browser, GPU, CPU threads, WASM threads), as one
+  JSON file. The device label you type goes into the file name.
 
 ## Credits and license
 

@@ -23,39 +23,57 @@ export async function codecSupport(width, height) {
   return rows;
 }
 
-// Imagine de test care se schimbă la fiecare cadru, ca encoderul să nu primească cadre identice.
-function drawTestPattern(g, w, h, i) {
-  const grad = g.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, `hsl(${i * 3} 70% 40%)`);
-  grad.addColorStop(1, `hsl(${i * 3 + 120} 70% 60%)`);
-  g.fillStyle = grad;
-  g.fillRect(0, 0, w, h);
-  g.fillStyle = '#fff';
-  g.fillRect((i * 13) % w, h / 3, w / 8, h / 3);
-  g.font = `${h / 8}px sans-serif`;
-  g.fillText(`cadru ${i}`, w / 20, h / 6);
+// Cadre reale din clipul de test, identice pe orice dispozitiv: căutare (seek) într-un <video> separat, nu captură live.
+export async function clipFrames(width, height, count = 48, fps = 24, start = 2) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  await new Promise((ok, fail) => {
+    v.onloadeddata = ok;
+    v.onerror = () => fail(new Error('clipul de test nu s-a încărcat'));
+    v.src = 'media/test-clip.mp4';
+  });
+  await v.play().then(() => v.pause(), () => {}); // Safari nu decodează cadre pentru un <video> care n-a rulat niciodată
+  const canvas = new OffscreenCanvas(width, height), g = canvas.getContext('2d');
+  const frames = [];
+  for (let i = 0; i < count; i++) {
+    const seeked = new Promise((r) => v.addEventListener('seeked', r, { once: true }));
+    v.currentTime = start + (i + 0.5) / fps; // mijlocul cadrului, ca rotunjirea să nu aleagă vecinul
+    await seeked;
+    g.drawImage(v, 0, 0, width, height);
+    // un video nedesenat lasă canvasul transparent; fără verificare am coda cadre goale și am raporta cifre false
+    if (!i && !g.getImageData(width >> 1, height >> 1, 1, 1).data[3]) throw new Error('cadrele clipului nu pot fi citite');
+    frames.push(new VideoFrame(canvas, { timestamp: i }));
+  }
+  v.removeAttribute('src');
+  v.load();
+  return frames;
 }
 
-// Codează n cadre cât de repede permite encoderul; întoarce debitul (cadre/s), latența medie și bitrate-ul.
-export async function benchEncoder(codec, hw, width, height, n = 120) {
-  const canvas = new OffscreenCanvas(width, height);
-  const g = canvas.getContext('2d');
+// Codează cadrele în buclă cât de repede permite encoderul; întoarce debitul (cadre/s), latența medie și bitrate-ul.
+// Primele `warm` cadre (inițializarea encoderului, primele alocări) nu se cronometrează.
+export async function benchEncoder(codec, hw, width, height, frames, n = 480, warm = 30) {
   const sent = new Map(), lat = [];
-  let bytes = 0, error = null;
+  let bytes = 0, error = null, wake = null, t0 = 0;
   const enc = new VideoEncoder({
-    output: (chunk) => { lat.push(performance.now() - sent.get(chunk.timestamp)); bytes += chunk.byteLength; },
-    error: (e) => { error = e; },
+    output: (chunk) => {
+      const t = sent.get(chunk.timestamp);
+      if (t === undefined) return; // cadru de încălzire
+      lat.push(performance.now() - t);
+      bytes += chunk.byteLength;
+    },
+    error: (e) => { error = e; wake?.(); },
   });
   enc.configure(config(codec, hw, width, height));
-  const t0 = performance.now();
-  for (let i = 0; i < n && !error; i++) {
-    drawTestPattern(g, width, height, i);
+  for (let i = 0; i < warm + n && !error; i++) {
+    // shortcut: cel mult ~5 cadre de încălzire aflate încă în coadă intră în timpul măsurat (~1% din 480); flush() între faze ar reporni unele encodere hardware
+    if (i === warm) t0 = performance.now();
     const ts = Math.round(i * 1e6 / 30);
-    const frame = new VideoFrame(canvas, { timestamp: ts });
-    sent.set(ts, performance.now());
+    const frame = new VideoFrame(frames[i % frames.length], { timestamp: ts }); // aceiași pixeli, alt marcaj de timp
+    if (i >= warm) sent.set(ts, performance.now());
     enc.encode(frame, { keyFrame: i % 60 === 0 });
     frame.close();
-    while (enc.encodeQueueSize > 4) await new Promise((r) => enc.addEventListener('dequeue', r, { once: true }));
+    while (enc.encodeQueueSize > 4 && !error)
+      await new Promise((r) => { wake = r; enc.addEventListener('dequeue', r, { once: true }); });
   }
   if (!error) await enc.flush().catch((e) => { error = e; });
   const total = performance.now() - t0;
@@ -65,6 +83,8 @@ export async function benchEncoder(codec, hw, width, height, n = 120) {
     fps: (n / total) * 1000,
     latencyMs: lat.reduce((a, b) => a + b, 0) / lat.length,
     kbps: (bytes * 8) / (n / 30) / 1000,
+    frames: n,
+    outFrames: lat.length, // mai mic decât `frames` dacă encoderul a aruncat cadre în modul realtime
   };
 }
 

@@ -1,5 +1,9 @@
 // Segmentare persoană (MODNet, ONNX) cu Transformers.js; același model fp32 pe WASM și pe WebGPU, pentru o comparație corectă.
-import { AutoModel, AutoProcessor, RawImage } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
+import { AutoModel, AutoProcessor, RawImage, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
+
+// ONNX Runtime folosește fire WASM doar într-o pagină izolată cross-origin (vezi sw.js); le fixăm explicit ca să fie raportate.
+export const wasmThreads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+if (env.backends?.onnx?.wasm) env.backends.onnx.wasm.numThreads = wasmThreads;
 
 const MODEL = 'Xenova/modnet';
 const loaded = {};

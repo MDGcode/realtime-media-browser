@@ -1,6 +1,8 @@
 // Backend WebGPU: VideoFrame -> texture_external (fără copiere) -> compute shader Sobel -> textura canvasului.
-const shader = (format) => /* wgsl */ `
-@group(0) @binding(0) var src: texture_external;
+// Varianta external = false copiază întâi cadrul într-o textură obișnuită (copyExternalImageToTexture);
+// diferența dintre cele două arată cât costă sau cât economisește importul ca textură externă în fiecare browser.
+const shader = (format, external) => /* wgsl */ `
+@group(0) @binding(0) var src: ${external ? 'texture_external' : 'texture_2d<f32>'};
 @group(0) @binding(1) var dst: texture_storage_2d<${format}, write>;
 
 // aceleași ponderi ca varianta CPU: 77/256, 150/256, 29/256
@@ -9,7 +11,7 @@ const W = vec3f(0.30078125, 0.5859375, 0.11328125);
 fn L(p: vec2i) -> f32 {
   let s = vec2f(textureDimensions(src)) / vec2f(textureDimensions(dst));
   let q = min(vec2i(vec2f(p) * s), vec2i(textureDimensions(src)) - 1);
-  return dot(textureLoad(src, q).rgb, W);
+  return dot(textureLoad(src, q${external ? '' : ', 0'}).rgb, W);
 }
 
 @compute @workgroup_size(8, 8)
@@ -30,7 +32,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   textureStore(dst, p, vec4f(m, m, m, 1));
 }`;
 
-export async function createGpuBackend(canvas) {
+// un singur dispozitiv și un singur context de canvas, partajate de cele două variante
+let gpu;
+const init = (canvas) => (gpu ??= initGpu(canvas).catch((e) => { gpu = null; throw e; }));
+
+async function initGpu(canvas) {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('WebGPU indisponibil');
   // Formatul preferat al ecranului (bgra8unorm pe Apple/Windows) evită o copiere la afișare,
@@ -41,17 +47,36 @@ export async function createGpuBackend(canvas) {
   const ctx = canvas.getContext('webgpu');
   // shaderul scrie direct în textura canvasului: nicio copiere suplimentară la afișare
   ctx.configure({ device, format, usage: GPUTextureUsage.STORAGE_BINDING, alphaMode: 'opaque' });
+  return { device, format, ctx };
+}
+
+export async function createGpuBackend(canvas, external = true) {
+  const { device, format, ctx } = await init(canvas);
   const pipeline = device.createComputePipeline({
     layout: 'auto',
-    compute: { module: device.createShaderModule({ code: shader(format) }), entryPoint: 'main' },
+    compute: { module: device.createShaderModule({ code: shader(format, external) }), entryPoint: 'main' },
   });
+  let tex = null;
+  // copiere la rezoluția sursei, ca shaderul să eșantioneze exact ca din textura externă
+  function copied(frame) {
+    const w = frame.displayWidth ?? frame.videoWidth, h = frame.displayHeight ?? frame.videoHeight;
+    if (tex?.width !== w || tex.height !== h) {
+      tex?.destroy();
+      tex = device.createTexture({
+        size: [w, h], format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    }
+    device.queue.copyExternalImageToTexture({ source: frame }, { texture: tex }, [w, h]);
+    return tex.createView();
+  }
   return {
     format,
     async process(frame) {
       const bindGroup = device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: device.importExternalTexture({ source: frame }) },
+          { binding: 0, resource: external ? device.importExternalTexture({ source: frame }) : copied(frame) },
           { binding: 1, resource: ctx.getCurrentTexture().createView() },
         ],
       });
