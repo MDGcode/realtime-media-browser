@@ -50,7 +50,7 @@
     else if ('serviceWorker' in navigator && !location.search.includes('noiso'))
       navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
         const n = +sessionStorage.coi || 0;
-        if (n < 2) { sessionStorage.coi = n + 1; location.reload(); }
+        if (n < 2) { sessionStorage.coi = n + 1; location.replace(location.href); } // navigare nouă: în Chrome, reload() după o reîncărcare forțată ocolește tot service worker-ul
       }, () => {});
   </script>
 </head>
