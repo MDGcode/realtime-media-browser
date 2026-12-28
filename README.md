@@ -21,7 +21,7 @@ Open http://localhost:8000. The page must be served from `localhost` or over HTT
 block the camera and WebGPU. A recent Chrome or Edge supports everything. Safari and Firefox support parts
 of it, and the capability table shows which parts.
 
-On first load the page registers a service worker (`sw.js`) and reloads once. The worker adds the COOP and
+On first load, and after a hard reload, the page registers a service worker (`sw.js`) and reloads once. The worker adds the COOP and
 COEP headers that GitHub Pages cannot send, so the page is cross-origin isolated and the WASM inference
 backend can use threads. Add `?noiso` to the URL to load the page without isolation.
 
@@ -67,11 +67,16 @@ node test/kernels.test.mjs      # correctness test
 - **Processing benchmark:** per-frame time (mean and p95), kernel or inference time on its own, achieved
   fps and the theoretical maximum. The gap between total and kernel time is the cost of moving pixels
   (`drawImage`, `getImageData`, `putImageData`). Each backend warms up for at least 1 s and 3 frames, then
-  is measured for at least 4 s and 10 frames.
+  is measured for at least 4 s and 10 frames. The WebGPU rows wait for `onSubmittedWorkDone` after every
+  frame, so they include the time the browser takes to report completion. Two calibration values go with
+  them: `syncMs`, the wait after an empty submit (about 100 ms in Firefox, well under 1 ms in Chrome), and
+  `batchMs`, the per-frame time when 100 passes are submitted back to back with a single wait.
 - **Encoding benchmark:** throughput (fps), mean latency and bitrate for H.264, HEVC, VP8, VP9 and AV1, in
   `prefer-hardware` and `prefer-software` modes, where the browser supports them. It encodes 480 frames
-  taken from the test clip, after 30 untimed warm-up frames.
+  taken from the test clip, after 30 untimed warm-up frames. Live processing is paused while it runs.
 - **Capabilities:** WebCodecs, WebGPU (with GPU info), WASM SIMD, WebNN, and encoder support.
+- **Full test:** one button starts the test clip, runs both benchmarks (AI included) as many times as you
+  choose, and downloads one JSON file. Every row carries its run number.
 - **Export:** all results, plus the test environment (browser, GPU, CPU threads, WASM threads), as one
   JSON file. The device label you type goes into the file name.
 

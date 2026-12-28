@@ -56,7 +56,8 @@ export async function benchEncoder(codec, hw, width, height, frames, n = 480, wa
   let bytes = 0, error = null, wake = null, t0 = 0;
   const enc = new VideoEncoder({
     output: (chunk) => {
-      const t = sent.get(chunk.timestamp);
+      // Safari întoarce uneori marcajul de timp cu 1 µs mai mic (conversie prin virgulă mobilă)
+      const ts = chunk.timestamp, t = sent.get(ts) ?? sent.get(ts + 1) ?? sent.get(ts - 1);
       if (t === undefined) return; // cadru de încălzire
       lat.push(performance.now() - t);
       bytes += chunk.byteLength;

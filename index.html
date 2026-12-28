@@ -44,10 +44,13 @@
     code { font-size: .85em; }
   </style>
   <script>
-    // Înregistrează sw.js (antete COOP/COEP) și reîncarcă o singură dată, ca pagina să devină izolată cross-origin.
-    if (!crossOriginIsolated && 'serviceWorker' in navigator && !location.search.includes('noiso'))
+    // Înregistrează sw.js (antete COOP/COEP) și reîncarcă pagina, ca ea să devină izolată cross-origin.
+    // La fel după o reîncărcare forțată (Cmd/Ctrl+Shift+R), care ocolește service worker-ul; cel mult două încercări la rând.
+    if (crossOriginIsolated) sessionStorage.removeItem('coi');
+    else if ('serviceWorker' in navigator && !location.search.includes('noiso'))
       navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
-        if (!sessionStorage.coi) { sessionStorage.coi = 1; location.reload(); }
+        const n = +sessionStorage.coi || 0;
+        if (n < 2) { sessionStorage.coi = n + 1; location.reload(); }
       }, () => {});
   </script>
 </head>
@@ -80,6 +83,17 @@
     </section>
 
     <section>
+      <h2>Test complet și export</h2>
+      <p class="note">Un singur clic: pornește clipul de test, rulează ambele benchmark-uri (cu AI) de câte ori alegi și descarcă toate rezultatele într-un fișier JSON. Ține tabul în prim-plan până la final.</p>
+      <div class="controls">
+        <label>Etichetă dispozitiv <input id="label" placeholder="mac, a54, win-igpu, win-rtx"></label>
+        <label>Rulări <input id="runs" type="number" min="1" max="10" value="3" style="width: 5em"></label>
+        <button id="btnFull">Rulează testul complet</button>
+        <button id="btnExport">Descarcă rezultatele (JSON)</button>
+      </div>
+    </section>
+
+    <section>
       <h2>Capabilități browser</h2>
       <div class="scroll"><table id="caps"></table></div>
       <h3>Suport codare (<code>VideoEncoder.isConfigSupported</code>, rezoluția curentă)</h3>
@@ -103,14 +117,6 @@
       <div class="scroll"><table id="encTable"></table></div>
     </section>
 
-    <section>
-      <h2>Export</h2>
-      <p class="note">Toate rezultatele (mediu, capabilități, benchmark-uri) într-un fișier JSON, pentru grafice și tabele în lucrare.</p>
-      <div class="controls">
-        <label>Etichetă dispozitiv <input id="label" placeholder="mac, a54, win-igpu, win-rtx"></label>
-        <button id="btnExport">Descarcă rezultatele (JSON)</button>
-      </div>
-    </section>
   </main>
   <script type="module" src="app.js"></script>
 </body>

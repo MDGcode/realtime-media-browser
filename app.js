@@ -63,8 +63,8 @@ const BACKENDS = {
   js: { label: 'JavaScript (CPU)', init: async () => { let gray = new Uint8Array(0); return cpuBackend((s, d, w, h) => sobelJS(s, gray.length === w * h ? gray : (gray = new Uint8Array(w * h)), d, w, h)); } },
   wasm: { label: 'WebAssembly scalar (CPU)', init: async () => cpuBackend(await loadSobelWasm('wasm/sobel-scalar.wasm')) },
   'wasm-simd': { label: 'WebAssembly SIMD (CPU)', init: async () => cpuBackend(await loadSobelWasm('wasm/sobel-simd.wasm')) },
-  webgpu: { label: 'WebGPU compute shader (GPU)', init: async () => ({ canvas: outGpu, ...(await createGpuBackend(outGpu)) }) },
-  'webgpu-copy': { label: 'WebGPU + copiere în textură (GPU)', init: async () => ({ canvas: outGpu, ...(await createGpuBackend(outGpu, false)) }) },
+  webgpu: { label: 'WebGPU compute shader (GPU)', init: async () => Object.assign(await createGpuBackend(outGpu), { canvas: outGpu }) },
+  'webgpu-copy': { label: 'WebGPU + copiere în textură (GPU)', init: async () => Object.assign(await createGpuBackend(outGpu, false), { canvas: outGpu }) },
   'ai-wasm': { label: 'AI MODNet: WASM (CPU)', init: () => aiBackend('wasm') },
   'ai-webgpu': { label: 'AI MODNet: WebGPU (GPU)', init: () => aiBackend('webgpu') },
 };
@@ -114,8 +114,12 @@ async function tick(now, meta) {
 }
 
 // Dacă rVFC nu mai sună deși video rulează (observat în Safari după reluarea clipului în buclă), trecem pe rAF.
+let lastCheck = 0;
 setInterval(() => {
-  if (running && !useRaf && !video.paused && performance.now() - lastTick > 500) {
+  const now = performance.now(), blocked = now - lastCheck > 400;
+  lastCheck = now;
+  if (blocked) { lastTick = now; return; } // firul principal a fost ocupat (inferență WASM); rVFC n-a avut cum să sune
+  if (running && !useRaf && !video.paused && now - lastTick > 500) {
     useRaf = true;
     scheduleNext();
   }
@@ -188,7 +192,7 @@ async function startSource(setup) {
   try {
     await setup();
     await video.play();
-    if (!running) { running = true; scheduleNext(); }
+    if (!running) { running = true; lastTick = performance.now(); scheduleNext(); }
     if (!current) await selectBackend($('backend').value);
   } catch (e) {
     setStatus(`Eroare sursă: ${e.message}`);
@@ -230,19 +234,28 @@ async function collect(minMs, minFrames) {
   return [got, dt];
 }
 
+let run = 0; // numărul rulării în testul complet; 0 = benchmark pornit de mână
+
 async function runProcessingBench() {
   if (!running) return setStatus('Pornește întâi camera sau un fișier video.');
   const keys = Object.keys(BACKENDS).filter((k) => !k.startsWith('ai') || $('benchAi').checked);
   for (const key of keys) {
     $('backend').value = key;
     const ok = await selectBackend(key);
-    const row = { backend: BACKENDS[key].label, resolution: `${W}x${H}` };
+    const row = { run, backend: BACKENDS[key].label, resolution: `${W}x${H}` };
     if (ok === true) {
       await collect(1000, 3); // încălzire: compilare JIT/shadere, alocări, prima inferență
       const [got, ms] = await collect(4000, 10);
       const s = summarize(got);
       if (!got.length) row.error = 'niciun cadru procesat';
-      else Object.assign(row, s, { samples: got.length, fps: got.length / (ms / 1000), fpsMax: 1000 / s.avgMs });
+      else Object.assign(row, s, { samples: got.length, fps: got.length / (ms / 1000), fpsMax: 1000 / s.avgMs, note: current?.note });
+      if (got.length && current?.calibrate) {
+        const b = current;
+        current = null; // bucla live nu trebuie să trimită cadre pe același GPU în timpul calibrării
+        while (busy) await sleep(20);
+        const frame = 'VideoFrame' in window ? new VideoFrame(video) : video;
+        try { Object.assign(row, await b.calibrate(frame)); } catch {} finally { frame.close?.(); current ??= b; }
+      }
     } else row.error = ok;
     results.processing.push(row);
     renderProcessing();
@@ -255,12 +268,16 @@ async function runEncodingBench() {
   renderCodecs();
   setStatus('Se pregătesc cadrele din clipul de test…');
   let frames = [];
+  // procesarea live (mai ales inferența AI rămasă activă după benchmarkul de procesare) ar concura cu encoderul pentru CPU și GPU
+  const was = current;
+  current = null;
+  while (busy) await sleep(20);
   try {
     frames = await clipFrames(W, H);
     for (const { name, codec, hw, supported } of results.codecs) {
       if (!supported) continue;
       setStatus(`Codare ${name} (${hw})…`);
-      const row = { codec: name, hw, resolution: `${W}x${H}` };
+      const row = { run, codec: name, hw, resolution: `${W}x${H}` };
       try { Object.assign(row, await benchEncoder(codec, hw, W, H, frames)); } catch (e) { row.error = e.message; }
       results.encoding.push(row);
       renderEncoding();
@@ -270,20 +287,56 @@ async function runEncodingBench() {
     setStatus(`Eroare: ${e.message}`);
   } finally {
     frames.forEach((f) => f.close());
+    current ??= was;
+  }
+}
+
+// Ambele benchmark-uri, de n ori la rând, pe clipul de test; rândurile poartă numărul rulării, iar la final se exportă un singur fișier.
+async function runFullTest() {
+  const n = Math.min(10, Math.max(1, Math.round(+$('runs').value) || 1));
+  const manual = [$('btnBench'), $('btnEnc')];
+  const hidden = () => { if (document.hidden) results.env.hidden = true; }; // un tab ascuns e încetinit de browser: rularea nu mai e de încredere
+  const lock = await navigator.wakeLock?.request('screen').catch(() => null); // telefonul nu trebuie să stingă ecranul la jumătate
+  manual.forEach((b) => { b.disabled = true; });
+  document.addEventListener('visibilitychange', hidden);
+  try {
+    await useFile('media/test-clip.mp4');
+    if (!running || video.paused) return;
+    $('benchAi').checked = true;
+    results.processing = [];
+    results.encoding = [];
+    results.env.runs = n;
+    for (run = 1; run <= n; run++) {
+      prefix = `Rularea ${run} din ${n}`;
+      setStatus('');
+      await runProcessingBench();
+      await runEncodingBench();
+    }
+    prefix = '';
+    exportResults();
+    setStatus(`Test complet încheiat${results.env.hidden ? ' (atenție: tabul a fost ascuns pe parcurs, repetă testul)' : ''}. Dacă fișierul nu s-a descărcat singur, apasă „Descarcă rezultatele”.`);
+  } finally {
+    run = 0;
+    prefix = '';
+    document.removeEventListener('visibilitychange', hidden);
+    manual.forEach((b) => { b.disabled = false; });
+    lock?.release();
   }
 }
 
 $('btnBench').onclick = withButton($('btnBench'), runProcessingBench);
 $('btnEnc').onclick = withButton($('btnEnc'), runEncodingBench);
+$('btnFull').onclick = withButton($('btnFull'), runFullTest);
 $('label').value = localStorage.label ?? '';
-$('btnExport').onclick = () => {
+$('btnExport').onclick = exportResults;
+function exportResults() {
   const label = localStorage.label = $('label').value.trim().replace(/[^\w-]/g, '');
   results.env.label = label;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' }));
   a.download = `rezultate-${label || 'dispozitiv'}-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.json`;
   a.click();
-};
+}
 
 function withButton(btn, fn) {
   return async () => {
@@ -298,7 +351,7 @@ async function detectCapabilities() {
   const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
   const simdBytes = await (await fetch('wasm/sobel-simd.wasm')).arrayBuffer();
   results.env = {
-    bench: 2, // 2 = codare pe cadre reale cu încălzire, eșantioane minime la procesare, fire WASM
+    bench: 3, // 2 = codare pe cadre reale cu încălzire, eșantioane minime, fire WASM; 3 = procesarea live oprită în timpul codării
     date: new Date().toISOString(),
     userAgent: navigator.userAgent,
     cpuThreads: navigator.hardwareConcurrency,
@@ -323,7 +376,8 @@ async function detectCapabilities() {
 // ---------- Afișare ----------
 
 const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');
-const setStatus = (s) => { $('status').textContent = s; };
+let prefix = ''; // „Rularea 2 din 3”, în testul complet
+const setStatus = (s) => { $('status').textContent = [prefix, s].filter(Boolean).join(' · '); };
 
 // rândurile cu eroare păstrează primele două coloane (ce s-a testat) și afișează eroarea pe restul
 function table(el, rows, cols) {
@@ -336,7 +390,7 @@ function table(el, rows, cols) {
 }
 const renderProcessing = () => table($('benchTable'), results.processing, [
   ['backend', 'Backend'], ['resolution', 'Rezoluție'], ['avgMs', 'Total mediu (ms)', fmt], ['p95Ms', 'p95 (ms)', fmt],
-  ['kernelMs', 'Nucleu/inferență (ms)', fmt], ['samples', 'Cadre măsurate'],
+  ['kernelMs', 'Nucleu/inferență (ms)', fmt], ['batchMs', 'Fără așteptare pe cadru (ms)', (v) => fmt(v, 2)], ['samples', 'Cadre măsurate'],
   ['fps', 'Cadre/s realizate', (v) => fmt(v, 0)], ['fpsMax', 'Cadre/s max. teoretic', (v) => fmt(v, 0)],
 ]);
 const renderEncoding = () => table($('encTable'), results.encoding, [

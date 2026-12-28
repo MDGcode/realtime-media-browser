@@ -56,9 +56,9 @@ export async function createGpuBackend(canvas, external = true) {
     layout: 'auto',
     compute: { module: device.createShaderModule({ code: shader(format, external) }), entryPoint: 'main' },
   });
-  let tex = null;
+  let tex = null, viaBitmap = false;
   // copiere la rezoluția sursei, ca shaderul să eșantioneze exact ca din textura externă
-  function copied(frame) {
+  async function copied(frame) {
     const w = frame.displayWidth ?? frame.videoWidth, h = frame.displayHeight ?? frame.videoHeight;
     if (tex?.width !== w || tex.height !== h) {
       tex?.destroy();
@@ -67,27 +67,58 @@ export async function createGpuBackend(canvas, external = true) {
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       });
     }
-    device.queue.copyExternalImageToTexture({ source: frame }, { texture: tex }, [w, h]);
+    // Firefox nu acceptă încă VideoFrame sau <video> ca sursă de copiere; acolo cadrul trece printr-un ImageBitmap
+    if (!viaBitmap) try {
+      device.queue.copyExternalImageToTexture({ source: frame }, { texture: tex }, [w, h]);
+      return tex.createView();
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      viaBitmap = true;
+    }
+    const bitmap = await createImageBitmap(frame);
+    device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex }, [w, h]);
+    bitmap.close();
     return tex.createView();
   }
+  async function submit(frame) {
+    const bindGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: external ? device.importExternalTexture({ source: frame }) : await copied(frame) },
+        { binding: 1, resource: ctx.getCurrentTexture().createView() },
+      ],
+    });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(Math.ceil(canvas.width / 8), Math.ceil(canvas.height / 8));
+    pass.end();
+    device.queue.submit([enc.finish()]);
+  }
+  const done = () => device.queue.onSubmittedWorkDone();
   return {
     format,
+    get note() { return viaBitmap ? 'copiere prin ImageBitmap' : undefined; },
     async process(frame) {
-      const bindGroup = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: external ? device.importExternalTexture({ source: frame }) : copied(frame) },
-          { binding: 1, resource: ctx.getCurrentTexture().createView() },
-        ],
-      });
-      const enc = device.createCommandEncoder();
-      const pass = enc.beginComputePass();
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(canvas.width / 8), Math.ceil(canvas.height / 8));
-      pass.end();
-      device.queue.submit([enc.finish()]);
-      await device.queue.onSubmittedWorkDone(); // așteptăm GPU-ul ca timpul măsurat să fie real
+      await submit(frame);
+      await done(); // așteptăm GPU-ul ca timpul măsurat să fie real
+    },
+    // Calibrarea măsurătorii de mai sus. syncMs: cât durează confirmarea unui submit gol; Firefox o livrează la ~100 ms,
+    // deci acolo timpul pe cadru măsoară confirmarea, nu calculul. batchMs: timpul pe cadru când n treceri pleacă la rând
+    // și se așteaptă o singură dată, adică fără costul confirmării.
+    async calibrate(frame, n = 100) {
+      const t = [];
+      for (let i = 0; i < 15; i++) {
+        const t0 = performance.now();
+        device.queue.submit([]);
+        await done();
+        t.push(performance.now() - t0);
+      }
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) await submit(frame);
+      await done();
+      return { syncMs: t.sort((a, b) => a - b)[7], batchMs: (performance.now() - t0) / n };
     },
   };
 }
