@@ -1,4 +1,4 @@
-// Implementarea de referință în JavaScript; aceeași formulă ca wasm/sobel.c.
+// Reference implementation in JavaScript; same formula as wasm/sobel.c.
 export function sobelJS(src, gray, dst, w, h) {
   const n = w * h;
   for (let i = 0; i < n; i++)
@@ -18,7 +18,7 @@ export function sobelJS(src, gray, dst, w, h) {
   }
 }
 
-// Încarcă un modul sobel-*.wasm și întoarce o funcție cu aceeași semnătură ca sobelJS (fără gray).
+// Loads a sobel-*.wasm module and returns a function with the same signature as sobelJS (without gray).
 export async function loadSobelWasm(url) {
   const { instance } = await WebAssembly.instantiate(await fetchBytes(url));
   const { memory, process, __heap_base } = instance.exports;
@@ -34,6 +34,6 @@ export async function loadSobelWasm(url) {
 }
 
 async function fetchBytes(url) {
-  if (typeof window === 'undefined') return (await import('node:fs/promises')).readFile(url); // testele rulează în Node
+  if (typeof window === 'undefined') return (await import('node:fs/promises')).readFile(url); // the tests run in Node
   return (await fetch(url)).arrayBuffer();
 }

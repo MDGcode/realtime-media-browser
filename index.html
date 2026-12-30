@@ -44,13 +44,13 @@
     code { font-size: .85em; }
   </style>
   <script>
-    // Înregistrează sw.js (antete COOP/COEP) și reîncarcă pagina, ca ea să devină izolată cross-origin.
-    // La fel după o reîncărcare forțată (Cmd/Ctrl+Shift+R), care ocolește service worker-ul; cel mult două încercări la rând.
+    // Registers sw.js (COOP/COEP headers) and reloads the page so it becomes cross-origin isolated.
+    // Same after a hard reload (Cmd/Ctrl+Shift+R), which bypasses the service worker; at most two attempts in a row.
     if (crossOriginIsolated) sessionStorage.removeItem('coi');
     else if ('serviceWorker' in navigator && !location.search.includes('noiso'))
       navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
         const n = +sessionStorage.coi || 0;
-        if (n < 2) { sessionStorage.coi = n + 1; location.replace(location.href); } // navigare nouă: în Chrome, reload() după o reîncărcare forțată ocolește tot service worker-ul
+        if (n < 2) { sessionStorage.coi = n + 1; location.replace(location.href); } // fresh navigation: in Chrome, reload() after a hard reload still bypasses the service worker
       }, () => {});
   </script>
 </head>

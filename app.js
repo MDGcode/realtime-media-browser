@@ -12,10 +12,10 @@ const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
 let W = 0, H = 0;
 const results = { env: {}, capabilities: {}, codecs: [], processing: [], encoding: [] };
 
-// ---------- Backend-uri de procesare ----------
+// ---------- Processing backends ----------
 
-// Calea CPU: VideoFrame -> canvas 2D -> pixeli RGBA -> nucleu (JS/WASM) -> canvas de ieșire.
-// process() întoarce durata nucleului, ca să se vadă cât din timp e calcul și cât e mutare de date.
+// CPU path: VideoFrame -> 2D canvas -> RGBA pixels -> kernel (JS/WASM) -> output canvas.
+// process() returns the kernel duration, to show how much of the time is computation and how much is moving data.
 function cpuBackend(kernel) {
   let out = null;
   return {
@@ -33,7 +33,7 @@ function cpuBackend(kernel) {
   };
 }
 
-// AI: mască de segmentare -> persoana clară peste fundalul estompat (ca la videoconferințe)
+// AI: segmentation mask -> sharp person over the blurred background (as in video calls)
 async function aiBackend(device) {
   const { loadSegmenter, wasmThreads } = await import('./ai.js');
   results.env.wasmThreads = wasmThreads;
@@ -71,7 +71,7 @@ const BACKENDS = {
 const ready = {};
 const getBackend = (key) => (ready[key] ??= BACKENDS[key].init().catch((e) => { delete ready[key]; throw e; }));
 
-// ---------- Bucla de procesare ----------
+// ---------- Processing loop ----------
 
 let current = null, busy = false, running = false, switchId = 0;
 let samples = [], benchSamples = null, live = null;
@@ -83,25 +83,25 @@ function scheduleNext() {
   else video.requestVideoFrameCallback(tick);
 }
 
-// rVFC trimite (now, metadata), rAF doar (timestamp)
+// rVFC passes (now, metadata), rAF only (timestamp)
 async function tick(now, meta) {
-  if (useRaf && meta) return; // după trecerea pe rAF, lanțul rVFC rămas se oprește
+  if (useRaf && meta) return; // after switching to rAF, the leftover rVFC chain stops
   lastTick = performance.now();
   scheduleNext();
-  if (busy || !current || video.readyState < 2) return; // cadrul e aruncat dacă procesarea anterioară nu s-a terminat
+  if (busy || !current || video.readyState < 2) return; // the frame is dropped if the previous one is still being processed
   if (useRaf) {
-    // shortcut: currentTime se poate actualiza la fiecare rAF chiar fără cadru nou, deci „cadre/s realizate” poate depăși rata clipului; ms/cadru rămâne corect
+    // shortcut: currentTime can update on every rAF even without a new frame, so the achieved frames/s figure can exceed the clip rate; ms/frame stays correct
     if (video.currentTime === lastMediaTime) return;
     lastMediaTime = video.currentTime;
   }
   busy = true;
   const backend = current;
-  // fără WebCodecs, căile CPU/GPU acceptă direct elementul video
+  // without WebCodecs, the CPU/GPU paths accept the video element directly
   const frame = 'VideoFrame' in window ? new VideoFrame(video) : video;
   try {
     const t0 = performance.now();
     const kernelMs = await backend.process(frame);
-    const s = [performance.now() - t0, kernelMs ?? NaN]; // [total, nucleu]; la WebGPU nucleul nu se separă
+    const s = [performance.now() - t0, kernelMs ?? NaN]; // [total, kernel]; on WebGPU the kernel cannot be timed separately
     samples.push(s);
     benchSamples?.push(s);
     live?.encode(backend.canvas);
@@ -113,12 +113,12 @@ async function tick(now, meta) {
   }
 }
 
-// Dacă rVFC nu mai sună deși video rulează (observat în Safari după reluarea clipului în buclă), trecem pe rAF.
+// If rVFC stops firing while the video is playing (seen in Safari after the clip loops), switch to rAF.
 let lastCheck = 0;
 setInterval(() => {
   const now = performance.now(), blocked = now - lastCheck > 400;
   lastCheck = now;
-  if (blocked) { lastTick = now; return; } // firul principal a fost ocupat (inferență WASM); rVFC n-a avut cum să sune
+  if (blocked) { lastTick = now; return; } // the main thread was busy (WASM inference); rVFC could not have fired
   if (running && !useRaf && !video.paused && now - lastTick > 500) {
     useRaf = true;
     scheduleNext();
@@ -161,7 +161,7 @@ function restartLive() {
 
 const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
 
-// samples: [total, nucleu][]
+// samples: [total, kernel][]
 function summarize(samples) {
   if (!samples.length) return { avgMs: NaN, p95Ms: NaN, kernelMs: NaN };
   const s = samples.map(([t]) => t).sort((a, b) => a - b);
@@ -170,7 +170,7 @@ function summarize(samples) {
 
 let lastStats = performance.now();
 setInterval(() => {
-  // timpul real scurs: inferența AI pe WASM blochează firul principal și întârzie intervalul
+  // real elapsed time: AI inference on WASM blocks the main thread and delays the interval
   const now = performance.now(), fps = (samples.length * 1000) / (now - lastStats);
   const { avgMs, p95Ms, kernelMs } = summarize(samples);
   samples = [];
@@ -186,7 +186,7 @@ setInterval(() => {
   ].filter(Boolean).map((s) => `<span>${s}</span>`).join('');
 }, 500);
 
-// ---------- Surse video ----------
+// ---------- Video sources ----------
 
 async function startSource(setup) {
   try {
@@ -214,13 +214,13 @@ function useFile(src) {
   });
 }
 $('file').onchange = (e) => e.target.files[0] && useFile(URL.createObjectURL(e.target.files[0]));
-// același clip pe toate dispozitivele, pentru benchmark-uri comparabile
+// the same clip on every device, for comparable benchmarks
 $('btnClip').onclick = () => useFile('media/test-clip.mp4');
 
-// ---------- Benchmark-uri ----------
+// ---------- Benchmarks ----------
 
-// Adună eșantioane cel puțin minMs și cel puțin minFrames cadre, ca și inferența AI (secunde pe cadru) să aibă destule.
-// Se oprește după 45 s sau după 20 s fără niciun cadru.
+// Collects samples for at least minMs and at least minFrames frames, so AI inference (seconds per frame) also gets enough.
+// Stops after 45 s, or after 20 s without any frame.
 async function collect(minMs, minFrames) {
   benchSamples = [];
   const t0 = performance.now();
@@ -234,7 +234,7 @@ async function collect(minMs, minFrames) {
   return [got, dt];
 }
 
-let run = 0; // numărul rulării în testul complet; 0 = benchmark pornit de mână
+let run = 0; // run number within the full test; 0 = benchmark started by hand
 
 async function runProcessingBench() {
   if (!running) return setStatus('Pornește întâi camera sau un fișier video.');
@@ -244,14 +244,14 @@ async function runProcessingBench() {
     const ok = await selectBackend(key);
     const row = { run, backend: BACKENDS[key].label, resolution: `${W}x${H}` };
     if (ok === true) {
-      await collect(1000, 3); // încălzire: compilare JIT/shadere, alocări, prima inferență
+      await collect(1000, 3); // warm-up: JIT/shader compilation, allocations, first inference
       const [got, ms] = await collect(4000, 10);
       const s = summarize(got);
       if (!got.length) row.error = 'niciun cadru procesat';
       else Object.assign(row, s, { samples: got.length, fps: got.length / (ms / 1000), fpsMax: 1000 / s.avgMs, note: current?.note });
       if (got.length && current?.calibrate) {
         const b = current;
-        current = null; // bucla live nu trebuie să trimită cadre pe același GPU în timpul calibrării
+        current = null; // the live loop must not send frames to the same GPU during calibration
         while (busy) await sleep(20);
         const frame = 'VideoFrame' in window ? new VideoFrame(video) : video;
         try { Object.assign(row, await b.calibrate(frame)); } catch {} finally { frame.close?.(); current ??= b; }
@@ -268,7 +268,7 @@ async function runEncodingBench() {
   renderCodecs();
   setStatus('Se pregătesc cadrele din clipul de test…');
   let frames = [];
-  // procesarea live (mai ales inferența AI rămasă activă după benchmarkul de procesare) ar concura cu encoderul pentru CPU și GPU
+  // live processing (especially AI inference left active after the processing benchmark) would compete with the encoder for CPU and GPU
   const was = current;
   current = null;
   while (busy) await sleep(20);
@@ -291,12 +291,12 @@ async function runEncodingBench() {
   }
 }
 
-// Ambele benchmark-uri, de n ori la rând, pe clipul de test; rândurile poartă numărul rulării, iar la final se exportă un singur fișier.
+// Both benchmarks, n times in a row, on the test clip; rows carry the run number and a single file is exported at the end.
 async function runFullTest() {
   const n = Math.min(10, Math.max(1, Math.round(+$('runs').value) || 1));
   const manual = [$('btnBench'), $('btnEnc')];
-  const hidden = () => { if (document.hidden) results.env.hidden = true; }; // un tab ascuns e încetinit de browser: rularea nu mai e de încredere
-  const lock = await navigator.wakeLock?.request('screen').catch(() => null); // telefonul nu trebuie să stingă ecranul la jumătate
+  const hidden = () => { if (document.hidden) results.env.hidden = true; }; // a hidden tab is throttled by the browser: the run can no longer be trusted
+  const lock = await navigator.wakeLock?.request('screen').catch(() => null); // the phone must not turn the screen off halfway through
   manual.forEach((b) => { b.disabled = true; });
   document.addEventListener('visibilitychange', hidden);
   try {
@@ -345,13 +345,13 @@ function withButton(btn, fn) {
   };
 }
 
-// ---------- Capabilități ----------
+// ---------- Capabilities ----------
 
 async function detectCapabilities() {
   const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
   const simdBytes = await (await fetch('wasm/sobel-simd.wasm')).arrayBuffer();
   results.env = {
-    bench: 3, // 2 = codare pe cadre reale cu încălzire, eșantioane minime, fire WASM; 3 = procesarea live oprită în timpul codării
+    bench: 3, // 2 = encoding real frames with warm-up, minimum samples, WASM threads; 3 = live processing paused during encoding
     date: new Date().toISOString(),
     userAgent: navigator.userAgent,
     cpuThreads: navigator.hardwareConcurrency,
@@ -373,13 +373,13 @@ async function detectCapabilities() {
   if ('VideoEncoder' in window) { results.codecs = await codecSupport(W, H); renderCodecs(); }
 }
 
-// ---------- Afișare ----------
+// ---------- Display ----------
 
 const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');
-let prefix = ''; // „Rularea 2 din 3”, în testul complet
+let prefix = ''; // status prefix during the full test, e.g. "Rularea 2 din 3"
 const setStatus = (s) => { $('status').textContent = [prefix, s].filter(Boolean).join(' · '); };
 
-// rândurile cu eroare păstrează primele două coloane (ce s-a testat) și afișează eroarea pe restul
+// error rows keep the first two columns (what was tested) and show the error across the rest
 function table(el, rows, cols) {
   el.innerHTML = `<tr>${cols.map(([, h]) => `<th>${h}</th>`).join('')}</tr>` + rows.map((r) => {
     const cells = r.error
@@ -405,7 +405,7 @@ function renderCodecs() {
     }).join('')}</tr>`).join('');
 }
 
-// ---------- Inițializare ----------
+// ---------- Initialisation ----------
 
 $('backend').innerHTML = Object.entries(BACKENDS).map(([k, b]) => `<option value="${k}">${b.label}</option>`).join('');
 $('encCodec').innerHTML = CODECS.map(([name]) => `<option>${name}</option>`).join('');

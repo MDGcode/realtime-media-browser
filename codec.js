@@ -1,10 +1,10 @@
-// WebCodecs: suport codecuri, test de performanță codare (hardware vs software) și codare live.
+// WebCodecs: codec support, encoding performance test (hardware vs software) and live encoding.
 export const CODECS = [
-  ['H.264', 'avc1.640028'], // High, nivel 4.0
-  ['HEVC', 'hvc1.1.6.L120.B0'], // Main, nivel 4.0
+  ['H.264', 'avc1.640028'], // High, level 4.0
+  ['HEVC', 'hvc1.1.6.L120.B0'], // Main, level 4.0
   ['VP8', 'vp8'],
-  ['VP9', 'vp09.00.40.08'], // profil 0, nivel 4.0, 8 biți
-  ['AV1', 'av01.0.08M.08'], // Main, nivel 4.0, 8 biți
+  ['VP9', 'vp09.00.40.08'], // profile 0, level 4.0, 8-bit
+  ['AV1', 'av01.0.08M.08'], // Main, level 4.0, 8-bit
 ];
 export const ACCEL = ['prefer-hardware', 'prefer-software'];
 
@@ -23,7 +23,7 @@ export async function codecSupport(width, height) {
   return rows;
 }
 
-// Cadre reale din clipul de test, identice pe orice dispozitiv: căutare (seek) într-un <video> separat, nu captură live.
+// Real frames from the test clip, identical on every device: seeking in a separate <video>, not live capture.
 export async function clipFrames(width, height, count = 48, fps = 24, start = 2) {
   const v = document.createElement('video');
   v.muted = true; v.playsInline = true; v.preload = 'auto';
@@ -32,15 +32,15 @@ export async function clipFrames(width, height, count = 48, fps = 24, start = 2)
     v.onerror = () => fail(new Error('clipul de test nu s-a încărcat'));
     v.src = 'media/test-clip.mp4';
   });
-  await v.play().then(() => v.pause(), () => {}); // Safari nu decodează cadre pentru un <video> care n-a rulat niciodată
+  await v.play().then(() => v.pause(), () => {}); // Safari does not decode frames for a <video> that has never played
   const canvas = new OffscreenCanvas(width, height), g = canvas.getContext('2d');
   const frames = [];
   for (let i = 0; i < count; i++) {
     const seeked = new Promise((r) => v.addEventListener('seeked', r, { once: true }));
-    v.currentTime = start + (i + 0.5) / fps; // mijlocul cadrului, ca rotunjirea să nu aleagă vecinul
+    v.currentTime = start + (i + 0.5) / fps; // middle of the frame, so rounding does not pick the neighbour
     await seeked;
     g.drawImage(v, 0, 0, width, height);
-    // un video nedesenat lasă canvasul transparent; fără verificare am coda cadre goale și am raporta cifre false
+    // an undrawn video leaves the canvas transparent; without this check we would encode empty frames and report bogus numbers
     if (!i && !g.getImageData(width >> 1, height >> 1, 1, 1).data[3]) throw new Error('cadrele clipului nu pot fi citite');
     frames.push(new VideoFrame(canvas, { timestamp: i }));
   }
@@ -49,16 +49,16 @@ export async function clipFrames(width, height, count = 48, fps = 24, start = 2)
   return frames;
 }
 
-// Codează cadrele în buclă cât de repede permite encoderul; întoarce debitul (cadre/s), latența medie și bitrate-ul.
-// Primele `warm` cadre (inițializarea encoderului, primele alocări) nu se cronometrează.
+// Encodes the frames in a loop as fast as the encoder allows; returns throughput (frames/s), mean latency and bitrate.
+// The first `warm` frames (encoder initialisation, first allocations) are not timed.
 export async function benchEncoder(codec, hw, width, height, frames, n = 480, warm = 30) {
   const sent = new Map(), lat = [];
   let bytes = 0, error = null, wake = null, t0 = 0;
   const enc = new VideoEncoder({
     output: (chunk) => {
-      // Safari întoarce uneori marcajul de timp cu 1 µs mai mic (conversie prin virgulă mobilă)
+      // Safari sometimes returns the timestamp 1 µs lower (floating-point conversion)
       const ts = chunk.timestamp, t = sent.get(ts) ?? sent.get(ts + 1) ?? sent.get(ts - 1);
-      if (t === undefined) return; // cadru de încălzire
+      if (t === undefined) return; // warm-up frame
       lat.push(performance.now() - t);
       bytes += chunk.byteLength;
     },
@@ -66,10 +66,10 @@ export async function benchEncoder(codec, hw, width, height, frames, n = 480, wa
   });
   enc.configure(config(codec, hw, width, height));
   for (let i = 0; i < warm + n && !error; i++) {
-    // shortcut: cel mult ~5 cadre de încălzire aflate încă în coadă intră în timpul măsurat (~1% din 480); flush() între faze ar reporni unele encodere hardware
+    // shortcut: at most ~5 warm-up frames still in the queue fall inside the measured time (~1% of 480); a flush() between phases would restart some hardware encoders
     if (i === warm) t0 = performance.now();
     const ts = Math.round(i * 1e6 / 30);
-    const frame = new VideoFrame(frames[i % frames.length], { timestamp: ts }); // aceiași pixeli, alt marcaj de timp
+    const frame = new VideoFrame(frames[i % frames.length], { timestamp: ts }); // same pixels, different timestamp
     if (i >= warm) sent.set(ts, performance.now());
     enc.encode(frame, { keyFrame: i % 60 === 0 });
     frame.close();
@@ -85,11 +85,11 @@ export async function benchEncoder(codec, hw, width, height, frames, n = 480, wa
     latencyMs: lat.reduce((a, b) => a + b, 0) / lat.length,
     kbps: (bytes * 8) / (n / 30) / 1000,
     frames: n,
-    outFrames: lat.length, // mai mic decât `frames` dacă encoderul a aruncat cadre în modul realtime
+    outFrames: lat.length, // lower than `frames` if the encoder dropped frames in realtime mode
   };
 }
 
-// Encoder pentru fluxul procesat live (cameră -> procesare -> codare), ca într-o videoconferință.
+// Encoder for the live processed stream (camera -> processing -> encoding), as in a video call.
 export function createLiveEncoder(codec, hw, width, height) {
   const sent = new Map(), lat = [];
   const start = performance.now();
@@ -102,14 +102,14 @@ export function createLiveEncoder(codec, hw, width, height) {
   return {
     encode(source) {
       if (error || enc.state !== 'configured') return;
-      if (enc.encodeQueueSize > 2) return; // mod realtime: aruncăm cadre în loc să acumulăm întârziere
+      if (enc.encodeQueueSize > 2) return; // realtime mode: drop frames instead of building up delay
       const ts = Math.round((performance.now() - start) * 1000);
       const frame = new VideoFrame(source, { timestamp: ts });
       sent.set(ts, performance.now());
       enc.encode(frame, { keyFrame: frames++ % 60 === 0 });
       frame.close();
     },
-    // statistici de la ultimul apel, apoi resetare
+    // stats since the last call, then reset
     stats() {
       const dt = (performance.now() - t0) / 1000;
       const s = {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Necesită clang cu țintă wasm32 și wasm-ld (macOS: `brew install lld`).
+# Requires clang with the wasm32 target and wasm-ld (macOS: `brew install lld`).
 set -e
 cd "$(dirname "$0")"
 FLAGS="--target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=__heap_base"

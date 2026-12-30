@@ -1,14 +1,14 @@
-// Segmentare persoană (MODNet, ONNX) cu Transformers.js; același model fp32 pe WASM și pe WebGPU, pentru o comparație corectă.
+// Person segmentation (MODNet, ONNX) with Transformers.js; the same fp32 model on WASM and WebGPU, for a fair comparison.
 import { AutoModel, AutoProcessor, RawImage, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
 
-// ONNX Runtime folosește fire WASM doar într-o pagină izolată cross-origin (vezi sw.js); le fixăm explicit ca să fie raportate.
+// ONNX Runtime uses WASM threads only in a cross-origin isolated page (see sw.js); we set them explicitly so they get reported.
 export const wasmThreads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 if (env.backends?.onnx?.wasm) env.backends.onnx.wasm.numThreads = wasmThreads;
 
 const MODEL = 'Xenova/modnet';
 const loaded = {};
 
-// device: 'wasm' | 'webgpu'. Întoarce o funcție ImageData -> mască Uint8Array (0..255, un octet/pixel).
+// device: 'wasm' | 'webgpu'. Returns a function ImageData -> Uint8Array mask (0..255, one byte per pixel).
 export function loadSegmenter(device) {
   return (loaded[device] ??= (async () => {
     const [model, processor] = await Promise.all([
